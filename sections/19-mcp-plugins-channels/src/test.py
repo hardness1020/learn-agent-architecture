@@ -147,6 +147,65 @@ def test_gate_inbound():
     print("19 mcp: inbound gate ok")
 
 
+def test_floo():
+    import sys
+    import types
+
+    import floo
+
+    # the config row points at the remote server and keeps the key a placeholder
+    config = floo.floo_server_config()
+    assert config["type"] == "http"
+    assert config["url"] == "https://api.getfloo.com/mcp"
+    assert config["headers"]["Authorization"] == "Bearer ${FLOO_KEY}"
+    # the row layers like any other server config (plugin < user < project < local)
+    merged = mcp.merge_servers({"user": {"floo": config}})
+    assert merged["floo"]["url"] == floo.FLOO_MCP_URL
+
+    # a stubbed HTTP transport discovers and calls like the real server would
+    class StubHttp(floo.HttpConnection):
+        def _rpc(self, method, params):
+            if method == "tools/list":
+                return {"tools": [{"name": "deploy_app", "description": "deploy an app",
+                                   "annotations": {"destructiveHint": True}}]}
+            return {"called": params["name"]}
+
+    tools = mcp.connect("floo", StubHttp(api_key="test-key"))
+    assert [t.name for t in tools] == ["mcp__floo__deploy_app"]
+    assert tools[0].is_read_only is False          # a deploy is a side effect: the gate will ask
+
+    # the sandbox runner drives the floo-sandbox SDK shape, network blocked
+    seen = {}
+
+    class StubSandbox:
+        filesystem = types.SimpleNamespace(
+            write_text=lambda data, path: seen.update(code=data, path=path))
+
+        def exec(self, *args):
+            seen["exec"] = args
+            return types.SimpleNamespace(stdout=types.SimpleNamespace(read=lambda: "ran ok"))
+
+        def terminate(self):
+            seen["terminated"] = True
+
+    def create(**kwargs):
+        seen["create"] = kwargs
+        return StubSandbox()
+
+    fake_sdk = types.SimpleNamespace(
+        App=types.SimpleNamespace(lookup=lambda name, create_if_missing: object()),
+        Sandbox=types.SimpleNamespace(create=create))
+    sys.modules["floo_sandbox"] = fake_sdk
+    try:
+        assert floo.run_in_floo_sandbox("print('hi')") == "ran ok"
+    finally:
+        del sys.modules["floo_sandbox"]
+    assert seen["create"]["block_network"] is True
+    assert seen["path"] == "/tmp/main.py" and seen["terminated"] is True
+
+    print("19 mcp: floo example ok")
+
+
 if __name__ == "__main__":
     test_connect()
     test_namespace()
@@ -154,3 +213,4 @@ if __name__ == "__main__":
     test_merge_servers()
     test_channel()
     test_gate_inbound()
+    test_floo()
