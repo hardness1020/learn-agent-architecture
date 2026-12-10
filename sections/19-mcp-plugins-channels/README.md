@@ -149,6 +149,25 @@ run_turn([...goal...], model, reg, Session(mode=DEFAULT))   # the one agent call
 - The tool is read-only, so the gate allows it with no prompt. A destructive tool would ask, or be pre-approved by a rule keyed on the qualified name.
 - The loop does not change. MCP adds tools to the pool; everything downstream is section-2 dispatch and section-3 gating.
 
+### Worked example: a remote server in production (Floo)
+
+Floo is a platform agents use to build and run production web apps: hosting, Postgres, auth, scheduled jobs, and storage.
+It offers that platform as a remote MCP server, so it is a live instance of everything above, not a new mechanism.
+
+`src/floo.py` carries the worked example. The server is one config row, in the shape `merge_servers` layers:
+
+```python
+{"floo": {"type": "http", "url": "https://api.getfloo.com/mcp",
+          "headers": {"Authorization": "Bearer ${FLOO_KEY}"}}}
+```
+
+- The key stays a placeholder in config. The harness expands `${FLOO_KEY}` from the environment when it connects.
+- `HttpConnection` is a minimal Streamable HTTP transport with the `list_tools` / `call` shape `connect` already expects.
+  Discovery wraps its tools as `mcp__floo__<tool>`, in the same pool as built-ins.
+- The gate still decides per tool. A read runs. A deploy is a side effect, so it asks, unless a rule pre-approves its qualified name.
+- The same file runs untrusted code the other way out: `run_in_floo_sandbox` sends it to a Floo sandbox, an isolated micro-VM
+  with the network blocked and a timeout set. That is section 3's sandbox, rented per run instead of built into the harness.
+
 ### Further reading
 
 None of this is in `src/`. It comes from ai-agent-book and the MCP spec, and is not confirmed of the systems in the table.
@@ -220,6 +239,7 @@ How the harness reaches outside itself.
 [`src/`](src/) carries 18 forward and adds:
 
 - [`mcp.py`](src/mcp.py): discovery and wrapping, the plugin config merge, the channel wrap, and the inbound gate (`gate_inbound`).
+- [`floo.py`](src/floo.py): the worked example above. A remote Streamable HTTP connection to Floo's MCP server, plus a Floo sandbox run.
 - [`test.py`](src/test.py): discovery and namespacing, the hint mapping, pool merging with the gate, config precedence, the channel tag, and inbound drop and rewrite.
 - [`demo.py`](src/demo.py): one agent turn calls an in-process MCP tool blind through the discovered `mcp__kb__search`.
 
@@ -251,3 +271,5 @@ uv run python sections/19-mcp-plugins-channels/src/demo.py  # live demo, needs a
 - [ai-agent-book](https://github.com/bojieli/ai-agent-book): `book/chapter4.md`, Chinese original canonical. The tool ecosystem section:
   MCP primitives, context overhead of advertised schemas, and the trust model (description poisoning, tool shadowing, hijacked updates, credential scope).
 - Framing: [learn-claude-code · s19_mcp_plugin](https://github.com/shareAI-lab/learn-claude-code).
+- Worked example: [Floo MCP guide](https://getfloo.com/docs/guides/mcp) (remote server at `https://api.getfloo.com/mcp`, bearer key auth)
+  and the [floo-sandbox package](https://pypi.org/project/floo-sandbox/) (`App.lookup`, `Sandbox.create`, `exec`, network and timeout options).
